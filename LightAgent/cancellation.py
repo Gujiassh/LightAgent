@@ -33,17 +33,22 @@ class CancellationToken:
             if parent.cancelled or parent._wakeup.is_set():
                 self._wakeup.set()
 
+    def _cancelled_token(self) -> CancellationToken | None:
+        token = self
+        while token is not None:
+            if token._event.is_set():
+                return token
+            token = token.parent
+        return None
+
     @property
     def cancelled(self) -> bool:
-        return self._event.is_set() or bool(self.parent and self.parent.cancelled)
+        return self._cancelled_token() is not None
 
     @property
     def reason(self) -> str | None:
-        if self._event.is_set():
-            return self._reason
-        if self.parent and self.parent.cancelled:
-            return self.parent.reason
-        return None
+        token = self._cancelled_token()
+        return token._reason if token is not None else None
 
     def cancel(self, reason: str | None = None) -> bool:
         """Cancel once and return whether this call changed the token."""
@@ -56,11 +61,12 @@ class CancellationToken:
         return True
 
     def _notify_waiters(self) -> None:
-        with self._lock:
-            self._wakeup.set()
-            children = list(self._children)
-        for child in children:
-            child._notify_waiters()
+        pending = [self]
+        while pending:
+            token = pending.pop()
+            with token._lock:
+                token._wakeup.set()
+                pending.extend(token._children)
 
     def child(self, *, run_id: str | None = None) -> "CancellationToken":
         return CancellationToken(parent=self, run_id=run_id or self.run_id)

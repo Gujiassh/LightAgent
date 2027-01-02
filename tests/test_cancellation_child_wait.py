@@ -1,4 +1,5 @@
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -66,3 +67,35 @@ def test_child_wait_timeout_and_direct_cancellation():
     parent.cancel("parent stop")
     assert later.wait(0) is True
     assert parent.child().wait() is True
+
+
+def test_deep_tree_cancellation_is_iterative_and_idempotent():
+    root = leaf = CancellationToken()
+    for _ in range(1500):
+        leaf = leaf.child()
+    assert not leaf.cancelled
+    assert root.cancel("first")
+    assert not root.cancel("second")
+    assert leaf.wait(0)
+    assert leaf.reason == "first"
+    assert leaf.cancel("local")
+    assert leaf.reason == "local"
+    assert root.reason == "first"
+
+
+def test_registration_during_ancestor_cancellation():
+    root = CancellationToken()
+    parent = root.child()
+    start = threading.Barrier(5)
+
+    def register():
+        start.wait(timeout=10)
+        child = parent.child()
+        assert child.wait(2)
+        return child.reason
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(register) for _ in range(4)]
+        start.wait(timeout=10)
+        root.cancel("stop")
+        assert [f.result() for f in futures] == ["stop"] * 4
